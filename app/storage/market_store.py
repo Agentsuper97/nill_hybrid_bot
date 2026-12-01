@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -334,3 +335,77 @@ class MarketStore:
             observations.append((bar, evidence))
 
         return observations
+
+    def load_observation_by_id(
+        self,
+        observation_id: int,
+    ):
+        """Retrieve one exact historical observation and its provenance.
+
+        Unlike point-in-time selection, this method never substitutes
+        a newer revision for the requested historical identity.
+
+        Retrieval does not independently authenticate the observation
+        or approve its use in research.
+        """
+        from app.evidence.provenance import MarketEvidence
+
+        if (
+            type(observation_id) is not int
+            or not 0 < observation_id <= 2**63 - 1
+        ):
+            raise ValueError(
+                "Observation identity must be a positive SQLite integer."
+            )
+
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+
+            row = connection.execute("""
+                SELECT *
+                FROM market_bars
+                WHERE id = ?
+            """, (observation_id,)).fetchone()
+
+        if row is None:
+            return None
+
+        adjusted = row["adjusted"]
+
+        if type(adjusted) is not int or adjusted not in (0, 1):
+            raise ValueError(
+                "Invalid stored adjusted flag."
+            )
+
+        timestamp = datetime.fromisoformat(row["timestamp"])
+        available_at = datetime.fromisoformat(row["available_at"])
+        retrieved_at = datetime.fromisoformat(row["retrieved_at"])
+
+        bar = MarketBar(
+            symbol=row["symbol"],
+            timeframe=row["timeframe"],
+            timestamp=timestamp,
+            available_at=available_at,
+            open=row["open"],
+            high=row["high"],
+            low=row["low"],
+            close=row["close"],
+            volume=row["volume"],
+            source=row["source"],
+            adjusted=bool(adjusted),
+            availability_basis=row["availability_basis"],
+        )
+
+        evidence = MarketEvidence(
+            observation_id=row["id"],
+            symbol=row["symbol"],
+            timeframe=row["timeframe"],
+            timestamp=timestamp,
+            available_at=available_at,
+            retrieved_at=retrieved_at,
+            source=row["source"],
+            adjusted=bool(adjusted),
+            availability_basis=row["availability_basis"],
+        )
+
+        return bar, evidence
